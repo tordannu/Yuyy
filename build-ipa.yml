@@ -1,0 +1,101 @@
+name: Build IPA
+
+on:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar proyecto desde ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/proyecto"
+
+          ZIP_FILE="YORDAN_MOD_BOT_CONECTADO_ACTUALIZADO.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+          fi
+
+          if [ -z "${ZIP_FILE:-}" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::No se encontró el ZIP en la raíz del repositorio."
+            exit 1
+          fi
+
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/proyecto"
+
+          PROJECT="$(find "$RUNNER_TEMP/proyecto" -type d -name 'ThreeOneOSSix.xcodeproj' -print -quit)"
+          if [ -z "$PROJECT" ]; then
+            echo "::error::No se encontró ThreeOneOSSix.xcodeproj dentro del ZIP."
+            exit 1
+          fi
+
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "Proyecto encontrado: $PROJECT"
+
+      - name: Verificar proyecto y esquema
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project "$PROJECT"
+
+      - name: Compilar aplicación iOS
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "3106" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Empaquetar IPA sin firma
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP_DIR="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos"
+          APP_PATH="$(find "$APP_DIR" -maxdepth 1 -type d -name '*.app' -print -quit)"
+
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::La compilación terminó, pero no se encontró ningún .app."
+            find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 3 -print || true
+            exit 1
+          fi
+
+          PACKAGE_DIR="$RUNNER_TEMP/ipa-package"
+          mkdir -p "$PACKAGE_DIR/Payload"
+          cp -R "$APP_PATH" "$PACKAGE_DIR/Payload/"
+
+          cd "$PACKAGE_DIR"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/3106-unsigned.ipa"
+          test -s "$GITHUB_WORKSPACE/3106-unsigned.ipa"
+
+      - name: Subir IPA como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3106-IPA-sin-firma
+          path: 3106-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
